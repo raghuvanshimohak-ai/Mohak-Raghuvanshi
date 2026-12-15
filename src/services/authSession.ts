@@ -107,7 +107,12 @@ export async function loginWithDemoAccount(role: AccountSlot): Promise<PhoneSess
     },
     body: JSON.stringify({ role }),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
+  if (!data) {
+    throw new Error(
+      'Demo & OTP login require the backend server. On static hosting like GitHub Pages, please use "Continue with Google" or browse rooms directly.',
+    );
+  }
   if (!res.ok || !data.token) {
     throw new Error(data.error || 'Could not sign in to demo account.');
   }
@@ -134,7 +139,12 @@ export async function switchAccountSlot(
     },
     body: JSON.stringify({ slot, useDemoIfMissing }),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
+  if (!data) {
+    throw new Error(
+      'Switching demo accounts requires the backend server. On static hosting, please use "Continue with Google".',
+    );
+  }
   if (!res.ok) {
     throw new Error(data.error || 'Could not switch accounts.');
   }

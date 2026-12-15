@@ -80,7 +80,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         },
         body: JSON.stringify({ phone: `+91${cleaned}` }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => null);
+      if (!data) {
+        setError('Phone OTP login requires the backend server. On static hosting, please use "Continue with Google".');
+        return;
+      }
       if (!resp.ok) {
         setError(data.error || 'Could not send OTP. Please try again.');
         return;
@@ -122,7 +126,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           accountSlot,
         }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => null);
+      if (!data) {
+        setError('Phone OTP login requires the backend server. On static hosting, please use "Continue with Google".');
+        return;
+      }
       if (!resp.ok || !data.token) {
         setError(data.error || 'Could not verify OTP. Please try again.');
         return;

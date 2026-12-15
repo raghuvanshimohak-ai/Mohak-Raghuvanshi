@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import { DEMO_LISTINGS, DEMO_PROFILES } from '../shared/demoCatalog';
+import { buildFallbackExplanation, CandidateListing, rankTopCandidates } from '../shared/matchingEngine';
 import {
   AccountSlot,
   AppNotification,
@@ -249,10 +250,16 @@ function RoomieApp() {
 
   // Hydrate remembered Seeker & Publisher sessions from HttpOnly cookie + subscribe to Firebase Auth
   useEffect(() => {
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setFirebaseAuthReady(true);
-    });
+    const unsubAuth = onAuthStateChanged(
+      auth,
+      (user) => {
+        setFirebaseUser(user);
+        setFirebaseAuthReady(true);
+      },
+      () => {
+        setFirebaseAuthReady(true);
+      },
+    );
     const unsubPhone = subscribePhoneSession((snapshot) => {
       setPhoneSessionState(snapshot.activeSession);
       setRememberedAccounts(snapshot.remembered);
@@ -423,41 +430,86 @@ function RoomieApp() {
     setMatchingBusy(true);
     setMatchingError(null);
 
+    const runClientSideMatching = (): { matches: MatchResult[]; totalEvaluated: number } => {
+      const candidates: CandidateListing[] = allListings
+        .filter((l) => l.status === 'active')
+        .map((listing) => {
+          const hostProfile = allProfiles[listing.hostUid];
+          return hostProfile ? { listing, hostProfile } : null;
+        })
+        .filter((item): item is CandidateListing => item !== null);
+
+      const top = rankTopCandidates(profile, nextReq, candidates, blockedUids);
+      const matches: MatchResult[] = top.map((item) => ({
+        ...item,
+        explanation: buildFallbackExplanation(
+          profile,
+          nextReq,
+          { listing: item.listing, hostProfile: item.hostProfile },
+          item.breakdown,
+        ),
+      }));
+      return { matches, totalEvaluated: candidates.length };
+    };
+
     try {
       const token = await getActiveAuthToken();
-      const resp = await fetch('/api/getTopMatches', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          seekerProfile: profile,
-          requirements: nextReq,
-          liveListings,
-          liveProfiles,
-          blockedUids: Array.from(blockedUids),
-        }),
-      });
+      let matches: MatchResult[] = [];
+      let totalEvaluated = 0;
+      let cached = false;
+      let aiWarning: string | null = null;
+      let cacheKey: string | null = null;
 
-      const data = await resp.json();
-      if (!resp.ok) {
-        setMatchingError(data.error || 'Could not compute matches. Please try again.');
-        return;
+      try {
+        const resp = await fetch('/api/getTopMatches', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            seekerProfile: profile,
+            requirements: nextReq,
+            liveListings,
+            liveProfiles,
+            blockedUids: Array.from(blockedUids),
+          }),
+        });
+
+        const contentType = resp.headers.get('content-type') || '';
+        const data = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
+
+        if (resp.ok && data) {
+          matches = data.matches || [];
+          totalEvaluated = data.totalEvaluated || 0;
+          cached = Boolean(data.cached);
+          aiWarning = data.aiWarning || null;
+          cacheKey = data.cacheKey || null;
+        } else if (resp.status === 404 || !data) {
+          const local = runClientSideMatching();
+          matches = local.matches;
+          totalEvaluated = local.totalEvaluated;
+        } else {
+          setMatchingError(data.error || 'Could not compute matches. Please try again.');
+          return;
+        }
+      } catch {
+        const local = runClientSideMatching();
+        matches = local.matches;
+        totalEvaluated = local.totalEvaluated;
       }
 
-      const matches: MatchResult[] = data.matches || [];
       setMatchResults(matches);
       setMatchMeta({
-        totalEvaluated: data.totalEvaluated || 0,
-        cached: Boolean(data.cached),
-        aiWarning: data.aiWarning || null,
+        totalEvaluated,
+        cached,
+        aiWarning,
       });
 
-      if (data.cacheKey) {
-        await saveSearchResult(activeUid, data.cacheKey, nextReq, matches).catch(() => {
+      if (cacheKey) {
+        await saveSearchResult(activeUid, cacheKey, nextReq, matches).catch(() => {
           // non-blocking cache write
         });
         const updatedSearches = await fetchRecentSearches(activeUid).catch(() => recentSearches);
