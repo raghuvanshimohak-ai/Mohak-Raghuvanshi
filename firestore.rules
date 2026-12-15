@@ -1,0 +1,571 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVE HELPERS ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCity(city) {
+      return city in ['Bangalore', 'Pune', 'Delhi NCR'];
+    }
+
+    function isValidDateString(s) {
+      return s is string && s.size() == 10 && s.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidPhone(p) {
+      return p is string && p.size() >= 10 && p.size() <= 20 && p.matches('^\\+?[0-9\\s\\-]{10,20}$');
+    }
+
+    function todayUtcKey() {
+      return string(request.time.year()) + '-' +
+        (request.time.month() < 10 ? '0' : '') + string(request.time.month()) + '-' +
+        (request.time.day() < 10 ? '0' : '') + string(request.time.day());
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function hasValidProfileCoreFields(data) {
+      return data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.age is int && data.age >= 18 && data.age <= 75
+        && data.gender in ['male', 'female', 'non-binary', 'prefer-not-to-say']
+        && isValidCity(data.city)
+        && data.occupationType in ['student', 'working_professional']
+        && data.companyOrCollege is string && data.companyOrCollege.size() <= 120
+        && data.bio is string && data.bio.size() <= 500
+        && data.diet in ['veg', 'non-veg', 'eggetarian']
+        && data.smoking in ['no', 'occasionally', 'yes']
+        && data.drinking in ['no', 'occasionally', 'yes']
+        && data.sleepSchedule in ['early_bird', 'flexible', 'night_owl']
+        && data.cleanliness is int && data.cleanliness >= 1 && data.cleanliness <= 5
+        && data.guestsFrequency in ['never', 'rarely', 'sometimes', 'often']
+        && data.pets in ['has', 'okay_with', 'not_okay']
+        && data.wfhFrequency in ['never', 'hybrid', 'mostly_wfh', 'full_remote']
+        && data.noiseTolerance is int && data.noiseTolerance >= 1 && data.noiseTolerance <= 5
+        && data.languages is list && data.languages.size() >= 1 && data.languages.size() <= 10
+        && data.languages[0] is string && data.languages[0].size() <= 40
+        && data.phoneVerified is bool
+        && data.emailVerified is bool
+        && data.idVerified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return hasValidProfileCoreFields(data)
+        && isValidPhone(data.phone)
+        && data.whatsapp is string && data.whatsapp.size() <= 20
+        && data.workEmail is string && data.workEmail.size() <= 160
+        && data.activeRole in ['seeker', 'host'];
+    }
+
+    function isValidPublicProfile(data) {
+      return hasValidProfileCoreFields(data)
+        && !('phone' in data)
+        && !('whatsapp' in data)
+        && !('workEmail' in data);
+    }
+
+    function isValidHouseRules(hr) {
+      return hr is map
+        && hr.keys().hasAll(['smokingAllowed', 'petsAllowed', 'guestsPolicy', 'dietRule'])
+        && hr.keys().hasOnly(['smokingAllowed', 'petsAllowed', 'guestsPolicy', 'dietRule'])
+        && hr.smokingAllowed in ['no', 'balcony_only', 'yes']
+        && hr.petsAllowed is bool
+        && hr.guestsPolicy in ['no_overnight', 'occasional_ok', 'flexible']
+        && hr.dietRule in ['any', 'veg_only', 'no_nonveg_cooking'];
+    }
+
+    function isValidListing(data) {
+      return data.hostUid is string && data.hostUid == request.auth.uid && isValidId(data.hostUid)
+        && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
+        && isValidCity(data.city)
+        && data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 80
+        && data.monthlyRent is int && data.monthlyRent >= 2000 && data.monthlyRent <= 250000
+        && data.securityDeposit is int && data.securityDeposit >= 0 && data.securityDeposit <= 1000000
+        && data.roomType in ['private', 'shared']
+        && data.furnishing in ['unfurnished', 'semi_furnished', 'fully_furnished']
+        && isValidDateString(data.availableFrom)
+        && data.flatType in ['1BHK', '2BHK', '3BHK', '4BHK']
+        && data.currentFlatmatesCount is int && data.currentFlatmatesCount >= 1 && data.currentFlatmatesCount <= 8
+        && data.currentFlatmatesGenders is list
+        && data.currentFlatmatesGenders.size() >= 1 && data.currentFlatmatesGenders.size() <= 8
+        && data.currentFlatmatesGenders[0] in ['male', 'female', 'non-binary', 'prefer-not-to-say']
+        && data.flatmatesVibe is string && data.flatmatesVibe.size() >= 10 && data.flatmatesVibe.size() <= 500
+        && data.genderPreference in ['any', 'male', 'female']
+        && isValidHouseRules(data.houseRules)
+        && data.amenities is list && data.amenities.size() <= 15
+        && (data.amenities.size() == 0 || (data.amenities[0] is string && data.amenities[0].size() <= 60))
+        && data.photoUrls is list && data.photoUrls.size() >= 1 && data.photoUrls.size() <= 6
+        && data.photoUrls[0] is string && data.photoUrls[0].size() <= 1024
+        && data.status in ['active', 'paused', 'filled']
+        && data.isBoosted is bool && data.isBoosted == false
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSearch(data) {
+      return data.seekerUid is string && data.seekerUid == request.auth.uid && isValidId(data.seekerUid)
+        && data.cacheKey is string && data.cacheKey.size() >= 4 && data.cacheKey.size() <= 128
+        && data.requirements is map && data.requirements.keys().size() <= 12
+        && data.results is list && data.results.size() <= 3
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInterest(data) {
+      return data.seekerUid is string && isValidId(data.seekerUid)
+        && data.hostUid is string && isValidId(data.hostUid)
+        && data.listingId is string && isValidId(data.listingId)
+        && data.listingTitle is string && data.listingTitle.size() >= 2 && data.listingTitle.size() <= 120
+        && isValidCity(data.listingCity)
+        && data.listingLocality is string && data.listingLocality.size() >= 2 && data.listingLocality.size() <= 80
+        && data.listingRent is int && data.listingRent >= 2000 && data.listingRent <= 250000
+        && data.seekerName is string && data.seekerName.size() >= 2 && data.seekerName.size() <= 80
+        && data.hostName is string && data.hostName.size() >= 2 && data.hostName.size() <= 80
+        && data.status in ['pending', 'accepted', 'declined']
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 500
+        && isValidDateString(data.dateKey)
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data, expectedUid) {
+      return data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && isValidPhone(data.phone)
+        && data.whatsapp is string && data.whatsapp.size() <= 20
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRateLimit(data, expectedUid, expectedDateKey) {
+      return data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.dateKey is string && data.dateKey == expectedDateKey && isValidDateString(data.dateKey)
+        && data.count is int && data.count >= 1 && data.count <= 10
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.reporterUid is string && data.reporterUid == request.auth.uid && isValidId(data.reporterUid)
+        && data.targetType in ['user', 'listing']
+        && data.targetId is string && isValidId(data.targetId)
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBlock(data, expectedBlocker, expectedBlocked) {
+      return data.blockerUid is string && data.blockerUid == expectedBlocker && isValidId(data.blockerUid)
+        && data.blockedUid is string && data.blockedUid == expectedBlocked && isValidId(data.blockedUid)
+        && data.blockedName is string && data.blockedName.size() >= 1 && data.blockedName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. Private User Profile (strictly owner-only PII)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && incoming().keys().hasAll([
+          'uid', 'name', 'age', 'gender', 'city', 'occupationType', 'companyOrCollege',
+          'bio', 'diet', 'smoking', 'drinking', 'sleepSchedule', 'cleanliness',
+          'guestsFrequency', 'pets', 'wfhFrequency', 'noiseTolerance', 'languages',
+          'phone', 'whatsapp', 'workEmail', 'phoneVerified', 'emailVerified', 'idVerified',
+          'activeRole', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'name', 'age', 'gender', 'city', 'occupationType', 'companyOrCollege',
+          'bio', 'diet', 'smoking', 'drinking', 'sleepSchedule', 'cleanliness',
+          'guestsFrequency', 'pets', 'wfhFrequency', 'noiseTolerance', 'languages',
+          'phone', 'whatsapp', 'workEmail', 'phoneVerified', 'emailVerified', 'idVerified',
+          'activeRole', 'createdAt', 'updatedAt'
+        ])
+        && isValidUserPrivate(incoming())
+        && incoming().idVerified == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().idVerified == existing().idVerified
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit full profile
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'age', 'gender', 'city', 'occupationType', 'companyOrCollege',
+            'bio', 'diet', 'smoking', 'drinking', 'sleepSchedule', 'cleanliness',
+            'guestsFrequency', 'pets', 'wfhFrequency', 'noiseTolerance', 'languages',
+            'phone', 'whatsapp', 'workEmail', 'phoneVerified', 'emailVerified',
+            'activeRole', 'updatedAt'
+          ])
+          ||
+          // Action: Switch active role
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeRole', 'updatedAt'])
+          ||
+          // Action: Confirm work/college email verification
+          incoming().diff(existing()).affectedKeys().hasOnly(['workEmail', 'emailVerified', 'updatedAt'])
+        );
+
+      allow delete: if false;
+    }
+
+    // 2. Public Profiles (Non-PII fields readable by signed-in users)
+    match /publicProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && incoming().keys().hasAll([
+          'uid', 'name', 'age', 'gender', 'city', 'occupationType', 'companyOrCollege',
+          'bio', 'diet', 'smoking', 'drinking', 'sleepSchedule', 'cleanliness',
+          'guestsFrequency', 'pets', 'wfhFrequency', 'noiseTolerance', 'languages',
+          'phoneVerified', 'emailVerified', 'idVerified', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'name', 'age', 'gender', 'city', 'occupationType', 'companyOrCollege',
+          'bio', 'diet', 'smoking', 'drinking', 'sleepSchedule', 'cleanliness',
+          'guestsFrequency', 'pets', 'wfhFrequency', 'noiseTolerance', 'languages',
+          'phoneVerified', 'emailVerified', 'idVerified', 'createdAt', 'updatedAt'
+        ])
+        && isValidPublicProfile(incoming())
+        && incoming().idVerified == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPublicProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().idVerified == existing().idVerified
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Sync full public profile
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'age', 'gender', 'city', 'occupationType', 'companyOrCollege',
+            'bio', 'diet', 'smoking', 'drinking', 'sleepSchedule', 'cleanliness',
+            'guestsFrequency', 'pets', 'wfhFrequency', 'noiseTolerance', 'languages',
+            'phoneVerified', 'emailVerified', 'updatedAt'
+          ])
+          ||
+          // Action: Update email verified flag
+          incoming().diff(existing()).affectedKeys().hasOnly(['emailVerified', 'updatedAt'])
+        );
+
+      allow delete: if false;
+    }
+
+    // 3. Listings (Peer-to-peer rooms; host owns CRUD; signed-in users can read/list active listings)
+    match /listings/{listingId} {
+      allow get: if isSignedIn()
+        && isValidId(listingId)
+        && (existing().status == 'active' || existing().hostUid == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && (existing().status == 'active' || existing().hostUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(listingId)
+        && incoming().keys().hasAll([
+          'hostUid', 'title', 'city', 'locality', 'monthlyRent', 'securityDeposit',
+          'roomType', 'furnishing', 'availableFrom', 'flatType',
+          'currentFlatmatesCount', 'currentFlatmatesGenders', 'flatmatesVibe',
+          'genderPreference', 'houseRules', 'amenities', 'photoUrls',
+          'status', 'isBoosted', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'hostUid', 'title', 'city', 'locality', 'monthlyRent', 'securityDeposit',
+          'roomType', 'furnishing', 'availableFrom', 'flatType',
+          'currentFlatmatesCount', 'currentFlatmatesGenders', 'flatmatesVibe',
+          'genderPreference', 'houseRules', 'amenities', 'photoUrls',
+          'status', 'isBoosted', 'createdAt', 'updatedAt'
+        ])
+        && isValidListing(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(listingId)
+        && existing().hostUid == request.auth.uid
+        && isValidListing(incoming())
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update listing details
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'city', 'locality', 'monthlyRent', 'securityDeposit',
+            'roomType', 'furnishing', 'availableFrom', 'flatType',
+            'currentFlatmatesCount', 'currentFlatmatesGenders', 'flatmatesVibe',
+            'genderPreference', 'houseRules', 'amenities', 'photoUrls',
+            'status', 'isBoosted', 'updatedAt'
+          ])
+          ||
+          // Action: Pause / activate / mark filled
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(listingId)
+        && existing().hostUid == request.auth.uid;
+    }
+
+    // 4. Searches (Seeker cached results)
+    match /searches/{searchId} {
+      allow get: if isSignedIn() && isValidId(searchId) && existing().seekerUid == request.auth.uid;
+      allow list: if isSignedIn() && existing().seekerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(searchId)
+        && incoming().keys().hasAll(['seekerUid', 'cacheKey', 'requirements', 'results', 'createdAt'])
+        && incoming().keys().hasOnly(['seekerUid', 'cacheKey', 'requirements', 'results', 'createdAt'])
+        && isValidSearch(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(searchId)
+        && existing().seekerUid == request.auth.uid
+        && isValidSearch(incoming())
+        && incoming().seekerUid == existing().seekerUid
+        && incoming().createdAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['cacheKey', 'requirements', 'results', 'createdAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(searchId)
+        && existing().seekerUid == request.auth.uid;
+    }
+
+    // 5. Interests & Isolated Private Contacts (strictly two-party access, atomic rate-limiting)
+    match /interests/{interestId} {
+      allow get: if isSignedIn()
+        && isValidId(interestId)
+        && (existing().seekerUid == request.auth.uid || existing().hostUid == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && (existing().seekerUid == request.auth.uid || existing().hostUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(interestId)
+        && incoming().keys().hasAll([
+          'seekerUid', 'hostUid', 'listingId', 'listingTitle', 'listingCity',
+          'listingLocality', 'listingRent', 'seekerName', 'hostName',
+          'status', 'message', 'dateKey', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'seekerUid', 'hostUid', 'listingId', 'listingTitle', 'listingCity',
+          'listingLocality', 'listingRent', 'seekerName', 'hostName',
+          'status', 'message', 'dateKey', 'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && isValidInterest(incoming())
+        && incoming().seekerUid == request.auth.uid
+        && incoming().hostUid != request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().dateKey == todayUtcKey()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        // Global consistency: real listing must exist and match hostUid; demo flag strictly bounded to demo IDs
+        && (
+          (
+            incoming().isDemo == true
+            && incoming().listingId.matches('^demo_listing_[0-9]{2}$')
+            && incoming().hostUid.matches('^demo_host_[a-z]+_[0-9]+$')
+          )
+          ||
+          (
+            incoming().isDemo == false
+            && exists(/databases/$(database)/documents/listings/$(incoming().listingId))
+            && get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.hostUid == incoming().hostUid
+          )
+        )
+        // Strict atomic daily rate limit increment (max 10/day)
+        && existsAfter(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey))
+        && getAfter(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey)).data.count <= 10
+        && (
+          (
+            !exists(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey))
+            && getAfter(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey)).data.count == 1
+          )
+          ||
+          (
+            exists(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey))
+            && getAfter(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey)).data.count
+              == get(/databases/$(database)/documents/rateLimits/$(request.auth.uid)/daily/$(incoming().dateKey)).data.count + 1
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(interestId)
+        && isValidInterest(incoming())
+        // Terminal state locking: only pending interests can be updated
+        && existing().status == 'pending'
+        && incoming().status in ['accepted', 'declined']
+        && incoming().seekerUid == existing().seekerUid
+        && incoming().hostUid == existing().hostUid
+        && incoming().listingId == existing().listingId
+        && incoming().isDemo == existing().isDemo
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          // Action: Host accepts or declines real request
+          (existing().hostUid == request.auth.uid)
+          ||
+          // Action: Demo simulation acceptance by seeker on demo listing only
+          (existing().isDemo == true && existing().seekerUid == request.auth.uid && incoming().status == 'accepted')
+        );
+
+      allow delete: if false;
+
+      // Subcollection: Private Contacts (Master Gate + Accepted Status Lock)
+      match /privateContacts/{partyUid} {
+        allow get: if isSignedIn()
+          && isValidId(interestId)
+          && isValidId(partyUid)
+          && exists(/databases/$(database)/documents/interests/$(interestId))
+          && (
+            (
+              partyUid == request.auth.uid &&
+              (
+                get(/databases/$(database)/documents/interests/$(interestId)).data.seekerUid == request.auth.uid ||
+                get(/databases/$(database)/documents/interests/$(interestId)).data.hostUid == request.auth.uid
+              )
+            )
+            ||
+            (
+              get(/databases/$(database)/documents/interests/$(interestId)).data.status == 'accepted' &&
+              (
+                get(/databases/$(database)/documents/interests/$(interestId)).data.seekerUid == request.auth.uid ||
+                get(/databases/$(database)/documents/interests/$(interestId)).data.hostUid == request.auth.uid
+              )
+            )
+          );
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(interestId)
+          && isValidId(partyUid)
+          && partyUid == request.auth.uid
+          && incoming().keys().hasAll(['uid', 'phone', 'whatsapp', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'phone', 'whatsapp', 'createdAt'])
+          && isValidPrivateContact(incoming(), partyUid)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/interests/$(interestId))
+          && (
+            getAfter(/databases/$(database)/documents/interests/$(interestId)).data.seekerUid == request.auth.uid ||
+            getAfter(/databases/$(database)/documents/interests/$(interestId)).data.hostUid == request.auth.uid
+          );
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // 6. Rate Limits (10 interest requests/day per user, strictly monotonic)
+    match /rateLimits/{uid}/daily/{dateKey} {
+      allow get: if isSignedIn() && isValidId(uid) && isOwner(uid) && isValidDateString(dateKey);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && dateKey == todayUtcKey()
+        && incoming().keys().hasAll(['uid', 'dateKey', 'count', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'dateKey', 'count', 'updatedAt'])
+        && isValidRateLimit(incoming(), uid, dateKey)
+        && incoming().count == 1
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && dateKey == todayUtcKey()
+        && isValidRateLimit(incoming(), uid, dateKey)
+        && incoming().uid == existing().uid
+        && incoming().dateKey == existing().dateKey
+        && incoming().count == existing().count + 1
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 7. Reports (Write-only safety reports, immutable)
+    match /reports/{reportId} {
+      allow get, list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && incoming().keys().hasAll(['reporterUid', 'targetType', 'targetId', 'reason', 'createdAt'])
+        && incoming().keys().hasOnly(['reporterUid', 'targetType', 'targetId', 'reason', 'createdAt'])
+        && isValidReport(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // 8. Blocks (Owner-only block list)
+    match /blocks/{uid}/blocked/{blockedUid} {
+      allow get: if isSignedIn() && isValidId(uid) && isValidId(blockedUid) && isOwner(uid);
+      allow list: if isSignedIn() && isValidId(uid) && isOwner(uid) && existing().blockerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidId(blockedUid)
+        && isOwner(uid)
+        && blockedUid != uid
+        && incoming().keys().hasAll(['blockerUid', 'blockedUid', 'blockedName', 'createdAt'])
+        && incoming().keys().hasOnly(['blockerUid', 'blockedUid', 'blockedName', 'createdAt'])
+        && isValidBlock(incoming(), uid, blockedUid)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidId(blockedUid)
+        && isOwner(uid);
+    }
+  }
+}

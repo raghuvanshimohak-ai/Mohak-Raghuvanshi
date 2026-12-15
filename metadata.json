@@ -1,0 +1,8 @@
+{
+  "name": "roomie!",
+  "description": "A flatmate matching for working professionals and students across Bangalore, Pune, and Delhi NCR. Direct peer-to-peer listings with verified profiles and compatibility scoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
